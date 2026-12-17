@@ -12,7 +12,7 @@ Disclaimer
 
 The firmware is just a proof-of-concept and currently only implements advertising a single static key. This means that devices running this firmware are trackable by other devices in proximity.
 
-There is also no power management yet. So if you're running this firmware on a battery-powered device, it won't be as energy-efficient as possible. If you want to improve this, all patches are welcome.
+There is no application-level power management yet. For battery-powered devices, see `Energy-efficient build`_.
 
 Requirements
 ************
@@ -55,6 +55,60 @@ You need to specify a public key in the firmware image. There are two ways to do
 
 * Make the change directly in the source (the char array ``public_key`` in `main.c <https://github.com/koenvervloesem/openhaystack-zephyr/blob/main/app/src/main.c>`_) and then build the firmware. You have to initialize the public key like this: ``static char public_key[28] = {0x61, 0xc4, 0xc2, 0x55, ...}`` with all bytes of the key instead of the ellipsis. Note that this is the raw key, not the Base64 encoded key.
 * Patch the default public key ``OFFLINEFINDINGPUBLICKEYHERE!`` in the bin file (``build/zephyr/zephyr.bin``) to your own key and save the resulting firmware image (see the script `openhaypatch.sh <https://github.com/koenvervloesem/openhaystack-zephyr/blob/main/openhaypatch.sh>`_ for a way to do this).
+
+Energy-efficient build
+**********************
+
+A default build may leave the USB, serial and console drivers enabled, which can raise the idle current to the milliampere range. Disabling them reduces it considerably.
+
+Measured on a nice!nano compatible nRF52840 board (``promicro_nrf52840/nrf52840/uf2``) with nRF Connect SDK 3.4.3 (Zephyr 4.4.2), powered by a 3.8 V battery with a 2 second advertising interval:
+
+* about 1.9 mA before optimization
+* about 0.04 mA idle with occasional spikes of 0.31 mA after optimization
+
+Results depend on the board and measuring equipment.
+
+This configuration has not been tested with the Zephyr 2.6.0 revision in ``west.yml``, and some of these options don't exist there. To build with Zephyr 4.4, first add the ``zephyr/`` prefix to the Zephyr include paths in the sources (for instance ``<zephyr/bluetooth/bluetooth.h>``).
+
+Create ``app/low-power.conf``:
+
+.. code-block:: kconfig
+
+  CONFIG_USB_DEVICE_STACK_NEXT=n
+  CONFIG_USBD_CDC_ACM_CLASS=n
+  CONFIG_CDC_ACM_SERIAL_INITIALIZE_AT_BOOT=n
+  CONFIG_SERIAL=n
+  CONFIG_CONSOLE=n
+  CONFIG_UART_CONSOLE=n
+  CONFIG_PRINTK=n
+  CONFIG_LOG=n
+  CONFIG_BOOT_BANNER=n
+
+Create ``app/low-power.overlay``:
+
+.. code-block:: devicetree
+
+  &uart0 { status = "disabled"; };
+  &uart1 { status = "disabled"; };
+
+Build with both files:
+
+.. code-block:: shell
+
+  west build -p always -b promicro_nrf52840/nrf52840/uf2 -s app -- \
+    -DEXTRA_CONF_FILE="$PWD/app/low-power.conf" \
+    -DEXTRA_DTC_OVERLAY_FILE="$PWD/app/low-power.overlay"
+
+Patch your public key into ``build/zephyr/zephyr.bin`` as described in `Use your own key`_. Then convert the patched file (here called ``patched.bin``) to UF2. The start address ``0x26000`` matches the bootloader on this board; check yours before flashing:
+
+.. code-block:: shell
+
+  python3 $ZEPHYR_BASE/scripts/build/uf2conv.py -c -b 0x26000 -f 0xADA52840 \
+    -o openhaystack.uf2 patched.bin
+
+Since USB is disabled, enter the bootloader by shorting RST to GND twice, then copy ``openhaystack.uf2`` to the mounted drive.
+
+Measure the current on battery power, with USB and debuggers disconnected.
 
 Flash
 *****
